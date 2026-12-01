@@ -38,8 +38,10 @@ lrgenius() {
   local compose=$checkout/fork/compose.yml
   local url="http://127.0.0.1:19819"
   local app="Adobe Lightroom Classic"
-  local arch; [[ $(uname -m) == arm64 ]] && arch=aarch64 || arch=x64
-  local owner; owner=$(git -C "$checkout" remote get-url origin | sed -E 's#^(git@github.com:|https://github.com/)##; s#/.*##' | tr '[:upper:]' '[:lower:]')
+  # fork-image.yml builds only aarch64 on a push; x64 needs a manual run per commit.
+  [[ $(uname -m) == arm64 ]] || { print -u2 "lrgenius: only Apple silicon gets an image on every push; see fork-image.yml"; return 1; }
+  local arch=aarch64
+  local owner; owner=$(git -C "$checkout" remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#/.*##' | tr '[:upper:]' '[:lower:]')
 
   # The image fork-image.yml built for commit $1 (see the header).
   _lrgenius_image_for() {
@@ -83,8 +85,12 @@ lrgenius() {
     _lrgenius_mounted || { print -u2 "lrgenius: backend stopped, backup skipped"; return 1; }
     mkdir -p "$LRGENIUS_BACKUPS" || return 1
     local file="lrgenius-data-$(date +%Y%m%d-%H%M%S).tgz"
+    # Written under another name and renamed when complete, so a failed tar
+    # never counts as one of the 5 kept backups.
     docker run --rm --network none -v lrgenius-data:/data:ro -v "$LRGENIUS_BACKUPS:/backup" \
-      --entrypoint tar "$LRGENIUS_IMAGE" czf "/backup/$file" -C /data . || return 1
+      --entrypoint tar "$LRGENIUS_IMAGE" czf "/backup/$file.partial" -C /data . &&
+      mv -f "$LRGENIUS_BACKUPS/$file.partial" "$LRGENIUS_BACKUPS/$file" ||
+      { rm -f "$LRGENIUS_BACKUPS/$file.partial"; print -u2 "lrgenius: backup failed"; return 1; }
     ls -1t "$LRGENIUS_BACKUPS"/lrgenius-data-*.tgz(N) | tail -n +6 | while read -r old; do rm -f -- "$old"; done
     print "lrgenius: index backed up to $LRGENIUS_BACKUPS/$file"
   }
@@ -99,9 +105,10 @@ lrgenius() {
     local target; target=$(git -C "$checkout" rev-parse FETCH_HEAD)
     local current; current=$(git -C "$checkout" rev-parse HEAD)
     local image; image=$(_lrgenius_image_for "$target") || return 1
+    # A pinned image is used whatever the commit, so its absence only warns.
     docker pull -q "$image" >/dev/null || {
       print -u2 "lrgenius: $image is not published yet. Is its build done? gh run list -R $owner/LrGeniusAI -w fork-image.yml"
-      return 1
+      [[ -n $pinned ]] || return 1
     }
     if [[ $target == "$current" ]]; then
       print "lrgenius: already at ${target[1,7]}"

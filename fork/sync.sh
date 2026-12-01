@@ -45,7 +45,10 @@ else
   if (( DRY_RUN )); then
     echo "sync: (dry run) nothing pushed"
   else
-    git -C "$wt" push -q origin HEAD:refs/heads/main
+    if ! git -C "$wt" push -q origin HEAD:refs/heads/main; then
+      echo "sync: push refused; most likely origin/main moved while this ran. Run fork/sync.sh again." >&2
+      exit 1
+    fi
     echo "sync: pushed main $(git -C "$wt" rev-parse --short=7 HEAD); fork-image.yml builds it"
   fi
 fi

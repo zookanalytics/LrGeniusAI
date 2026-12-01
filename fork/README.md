@@ -26,8 +26,11 @@ the two always match.
 1. Branch from `upstream/main`, make the change, open the PR upstream.
 2. Open a PR from the same branch to the fork's `main` and merge it. That
    push builds the image.
-3. If upstream asks for changes, push them to the branch (rebased onto
-   `upstream/main` if needed) and merge it into the fork's `main` again.
+3. If upstream asks for changes, add them to the branch as new commits and
+   open another PR from it to the fork's `main`. If the branch had to be
+   rebased, its commits have new hashes and merging it again would bring the
+   change in twice: bring only the new commits over instead (a PR from a
+   branch off the fork's `main` with them cherry-picked).
 4. Once upstream merges it, nothing to do: the next `sync.sh` brings it in,
    and git sees the same change on both sides.
 5. If upstream rejects it and the fork should drop it, revert it on `main`
@@ -102,6 +105,12 @@ finished, nothing changes. Watch the build with
 
 Plugin settings, as before: Backend Server URL `http://localhost:19819`,
 custom DB location = `LRGENIUS_INDEX_DIR` written out in full (no `~`).
+
+Access token: with a `localhost` URL the plugin reads
+`~/Library/Application Support/LrGeniusAI/api-token` if it exists, and sends
+that instead of a pasted token. That file belongs to a native backend; with
+the container, either remove it or write the container's token into it:
+`lrgenius token > ~/Library/Application\ Support/LrGeniusAI/api-token`.
 
 ## Versions
 
