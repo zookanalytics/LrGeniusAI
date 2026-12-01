@@ -1,50 +1,61 @@
 # Fork only: `lrgenius`, which runs the backend container only while Lightroom
-# Classic needs it, from the fork's deploy worktree (see fork/README.md).
+# Classic needs it, from a worktree of the fork's main (see fork/README.md).
 #
 #   lrgenius          start the backend, open Lightroom Classic; stop and back up when it quits
 #   lrgenius up       start the backend only
 #   lrgenius down     stop the backend
-#   lrgenius status   deploy commit, image, container state and /ping
-#   lrgenius update   move the deploy worktree (plugin) to origin/deploy and pull its image
+#   lrgenius status   checkout commit, image, container state and /ping
+#   lrgenius update   move the worktree (plugin) to origin/main and pull its image
 #   lrgenius token    print the access token (Plug-in Manager > Backend Server)
 #   lrgenius logs     follow the backend log
 #   lrgenius backup   stop the backend and copy the index volume to LRGENIUS_BACKUPS (keeps 5)
 #
 # Machine settings: ~/.config/lrgenius/env (zsh syntax, quoted values):
-#   LRGENIUS_DEPLOY      the deploy worktree; Lightroom loads its plugin folder
+#   LRGENIUS_CHECKOUT    the worktree of main; Lightroom loads its plugin folder
 #   LRGENIUS_INDEX_DIR   the plugin's custom DB location (an empty folder on the Mac)
 #   LRGENIUS_ORIGINALS   folder holding the originals, mounted read-only
 #   LRGENIUS_MODELS      model files (plain files, any filesystem)
 #   LRGENIUS_BACKUPS     where `backup` writes .tgz files
 #   LRGENIUS_REQUIRE     optional: a path that must exist before starting (an external drive)
-#   LRGENIUS_IMAGE       optional: override the image (normally derived from the deploy commit)
+#   LRGENIUS_IMAGE       optional: pin the image (normally derived from the checkout)
 #
-# The image is ghcr.io/<owner>/lrgeniusai:sha-<deploy commit>-<arch>, the one
-# fork-image.yml built from the very commit the plugin comes from, so plugin
-# and backend always match.
+# The image is ghcr.io/<owner>/lrgeniusai:sha-<commit>-<arch>, where <commit> is
+# the newest first-parent commit of the checkout that touched what
+# fork-image.yml builds (server-rs, plugin, the workflow). Those are the commits
+# its push trigger builds; one that touches only fork/ or docs gets no image,
+# and doesn't need one. So plugin and backend come from the same code. Not
+# main-aarch64: that tag can lag behind, or be mid-build.
 
 lrgenius() {
   local envfile=~/.config/lrgenius/env
   [[ -r $envfile ]] || { print -u2 "lrgenius: $envfile is missing; see fork/README.md"; return 1; }
-  local LRGENIUS_DEPLOY LRGENIUS_INDEX_DIR LRGENIUS_ORIGINALS LRGENIUS_MODELS \
+  local LRGENIUS_CHECKOUT LRGENIUS_INDEX_DIR LRGENIUS_ORIGINALS LRGENIUS_MODELS \
         LRGENIUS_BACKUPS LRGENIUS_REQUIRE LRGENIUS_IMAGE LRGENIUS_PREVIEWS
   source "$envfile" || return 1
-  local deploy=$LRGENIUS_DEPLOY
-  [[ -d $deploy/fork ]] || { print -u2 "lrgenius: no deploy worktree at $deploy; see fork/README.md"; return 1; }
-  local compose=$deploy/fork/compose.yml
+  local pinned=$LRGENIUS_IMAGE   # set in the env file: `update` must not replace or delete it
+  local checkout=$LRGENIUS_CHECKOUT
+  [[ -d $checkout/fork ]] || { print -u2 "lrgenius: no worktree of main at $checkout; see fork/README.md"; return 1; }
+  local compose=$checkout/fork/compose.yml
   local url="http://127.0.0.1:19819"
   local app="Adobe Lightroom Classic"
   local arch; [[ $(uname -m) == arm64 ]] && arch=aarch64 || arch=x64
-  local owner; owner=$(git -C "$deploy" remote get-url origin | sed -E 's#^(git@github.com:|https://github.com/)##; s#/.*##' | tr '[:upper:]' '[:lower:]')
+  local owner; owner=$(git -C "$checkout" remote get-url origin | sed -E 's#^(git@github.com:|https://github.com/)##; s#/.*##' | tr '[:upper:]' '[:lower:]')
 
-  _lrgenius_image_for() { print "ghcr.io/$owner/lrgeniusai:sha-${1[1,7]}-$arch"; }
+  # The image fork-image.yml built for commit $1 (see the header).
+  _lrgenius_image_for() {
+    local built
+    built=$(git -C "$checkout" log -1 --first-parent --format=%H "$1" -- \
+      server-rs plugin .github/workflows/fork-image.yml) || return 1
+    [[ -n $built ]] || { print -u2 "lrgenius: no commit at ${1[1,7]} touches what fork-image.yml builds"; return 1; }
+    print "ghcr.io/$owner/lrgeniusai:sha-${built[1,7]}-$arch"
+  }
 
   # Lightroom renders view_photo JPEGs into the per-user temp folder; the compose
   # file mounts it. Resolved each time, created if macOS cleaned it away.
   local tmp; tmp="$(getconf DARWIN_USER_TEMP_DIR)"
   LRGENIUS_PREVIEWS="${tmp%/}/lrgenius-agent-previews"
   mkdir -p "$LRGENIUS_PREVIEWS"
-  [[ -n $LRGENIUS_IMAGE ]] || LRGENIUS_IMAGE=$(_lrgenius_image_for "$(git -C "$deploy" rev-parse HEAD)")
+  [[ -n $LRGENIUS_IMAGE ]] || LRGENIUS_IMAGE=$(_lrgenius_image_for HEAD) || return 1
   export LRGENIUS_IMAGE LRGENIUS_INDEX_DIR LRGENIUS_ORIGINALS LRGENIUS_MODELS LRGENIUS_PREVIEWS
   local dc=(docker compose -f "$compose")
 
@@ -65,10 +76,11 @@ lrgenius() {
     print -u2 "lrgenius: backend did not answer /ping; see: lrgenius logs"; return 1
   }
 
-  # Stop the backend (so the index is consistent) and tar the volume.
+  # Stop the backend (so the index is consistent) and tar the volume. The stop
+  # comes first: a missing drive skips only the backup, never the stop.
   _lrgenius_backup() {
-    _lrgenius_mounted || { print -u2 "lrgenius: backup skipped"; return 1; }
     "${dc[@]}" stop >/dev/null 2>&1
+    _lrgenius_mounted || { print -u2 "lrgenius: backend stopped, backup skipped"; return 1; }
     mkdir -p "$LRGENIUS_BACKUPS" || return 1
     local file="lrgenius-data-$(date +%Y%m%d-%H%M%S).tgz"
     docker run --rm --network none -v lrgenius-data:/data:ro -v "$LRGENIUS_BACKUPS:/backup" \
@@ -77,16 +89,16 @@ lrgenius() {
     print "lrgenius: index backed up to $LRGENIUS_BACKUPS/$file"
   }
 
-  # Pull the image first, so a build that isn't published yet leaves the current
-  # deploy (plugin and image) as it was.
+  # Pull the image first, so a build that isn't published yet leaves the
+  # checkout (plugin) and the running image as they were.
   _lrgenius_update() {
     if pgrep -xq "$app"; then
       print -u2 "lrgenius: quit Lightroom Classic first (its plugin folder is about to change)"; return 1
     fi
-    git -C "$deploy" fetch -q origin deploy || return 1
-    local target; target=$(git -C "$deploy" rev-parse FETCH_HEAD)
-    local current; current=$(git -C "$deploy" rev-parse HEAD)
-    local image; image=$(_lrgenius_image_for "$target")
+    git -C "$checkout" fetch -q origin main || return 1
+    local target; target=$(git -C "$checkout" rev-parse FETCH_HEAD)
+    local current; current=$(git -C "$checkout" rev-parse HEAD)
+    local image; image=$(_lrgenius_image_for "$target") || return 1
     docker pull -q "$image" >/dev/null || {
       print -u2 "lrgenius: $image is not published yet. Is its build done? gh run list -R $owner/LrGeniusAI -w fork-image.yml"
       return 1
@@ -94,26 +106,37 @@ lrgenius() {
     if [[ $target == "$current" ]]; then
       print "lrgenius: already at ${target[1,7]}"
     else
-      git -C "$deploy" checkout -q --detach "$target" || return 1
-      print "lrgenius: deploy ${current[1,7]} -> ${target[1,7]}"
-      git -C "$deploy" log --oneline --first-parent "$current..$target" | sed 's/^/  /'
+      git -C "$checkout" checkout -q --detach "$target" || return 1
+      print "lrgenius: main ${current[1,7]} -> ${target[1,7]}"
+      git -C "$checkout" log --oneline --first-parent "$current..$target" | sed 's/^/  /'
     fi
-    LRGENIUS_IMAGE=$image
-    if docker ps -q --filter name='^geniusai-server$' | grep -q .; then _lrgenius_up; fi
-    # Images of earlier deploys pile up otherwise; keep the current one and the backups' tar.
-    docker images --format '{{.Repository}}:{{.Tag}}' "ghcr.io/$owner/lrgeniusai" |
-      grep -vxF "$image" | xargs -r docker rmi -f >/dev/null 2>&1
-    return 0
+    local rc=0
+    if [[ -n $pinned ]]; then
+      print "lrgenius: LRGENIUS_IMAGE is set in $envfile; still running $pinned, not $image"
+    else
+      LRGENIUS_IMAGE=$image
+    fi
+    if docker ps -q --filter name='^geniusai-server$' | grep -q .; then _lrgenius_up || rc=$?; fi
+    # Images of earlier commits pile up otherwise; keep the current one. Not when
+    # an image is pinned, which may be one of them (or only exist locally).
+    if [[ -z $pinned ]]; then
+      docker images --format '{{.Repository}}:{{.Tag}}' "ghcr.io/$owner/lrgeniusai" |
+        grep -vxF "$image" | xargs -r docker rmi >/dev/null 2>&1
+    fi
+    return $rc
   }
 
   case "${1:-run}" in
     run)
       _lrgenius_up || return 1
       open -a "$app" || return 1
-      # Wait for Lightroom to appear, then stop the backend once it quits.
+      # Wait for Lightroom to appear, then stop the backend once it quits. If it
+      # never shows up, leave the backend running rather than stop it under a
+      # slow start; `lrgenius down` stops it by hand.
       (
-        local i
-        for i in {1..120}; do pgrep -xq "$app" && break; sleep 1; done
+        local i seen=0
+        for i in {1..300}; do pgrep -xq "$app" && { seen=1; break; }; sleep 1; done
+        (( seen )) || exit 0
         while pgrep -xq "$app"; do sleep 15; done
         _lrgenius_backup
       ) &>/dev/null &!
@@ -124,11 +147,12 @@ lrgenius() {
     update) _lrgenius_update ;;
     backup) _lrgenius_backup ;;
     status)
-      print "deploy: $(git -C "$deploy" log -1 --format='%h %s (%cr)')"
-      print "image:  $LRGENIUS_IMAGE"
-      git -C "$deploy" fetch -q origin deploy 2>/dev/null &&
-        [[ $(git -C "$deploy" rev-parse FETCH_HEAD) != $(git -C "$deploy" rev-parse HEAD) ]] &&
-        print "        origin/deploy has moved on; run: lrgenius update"
+      print "main:   $(git -C "$checkout" log -1 --format='%h %s (%cr)')"
+      local running; running=$(docker inspect -f '{{.Config.Image}}' geniusai-server 2>/dev/null)
+      print "image:  $LRGENIUS_IMAGE${running:+ (container: $running)}"
+      git -C "$checkout" fetch -q origin main 2>/dev/null &&
+        [[ $(git -C "$checkout" rev-parse FETCH_HEAD) != $(git -C "$checkout" rev-parse HEAD) ]] &&
+        print "        origin/main has moved on; run: lrgenius update"
       "${dc[@]}" ps; curl -gs "$url/ping" && print ;;
     token)  docker exec geniusai-server /app/geniusai-server token ;;
     logs)   "${dc[@]}" logs -f ;;
