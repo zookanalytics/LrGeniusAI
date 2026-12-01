@@ -1,0 +1,4 @@
+# Branches carried on top of upstream in the deploy build, one per line, in merge order.
+# Each is an open PR to LrGenius/LrGeniusAI based on upstream main. Remove a line
+# once upstream has merged it (fork/sync.sh says when it looks merged).
+feat/virtual-copy-identity
