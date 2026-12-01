@@ -35,6 +35,10 @@ services:
       - "lrgenius-data:/data"
       - "lrgenius-data:${LRGENIUS_INDEX_DIR:?set in ~/.config/lrgenius/env}"
       - "${LRGENIUS_MODELS:?set in ~/.config/lrgenius/env}:/models"
+      # Model families the image sets no LRG_* path for (face state, subject,
+      # AuraFace, the face-recognizer choice) default to ~/.cache/lrgenius/models,
+      # inside the container: lost on every recreate. Same folder, so they persist.
+      - "${LRGENIUS_MODELS}:/root/.cache/lrgenius/models"
       - "${LRGENIUS_ORIGINALS:?set in ~/.config/lrgenius/env}:${LRGENIUS_ORIGINALS}:ro"
       - "/private${LRGENIUS_PREVIEWS:?run via the lrgenius helper}:${LRGENIUS_PREVIEWS}"
       - "/private${LRGENIUS_PREVIEWS}:/private${LRGENIUS_PREVIEWS}"
