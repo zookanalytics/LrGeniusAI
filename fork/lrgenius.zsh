@@ -1,17 +1,17 @@
 # Fork only: `lrgenius`, which runs the backend container only while Lightroom
-# Classic needs it, from a worktree of the fork's main (see fork/README.md).
+# Classic needs it, from a checkout of the fork kept on main (see fork/README.md).
 #
 #   lrgenius          start the backend, open Lightroom Classic; stop and back up when it quits
 #   lrgenius up       start the backend only
 #   lrgenius down     stop the backend
 #   lrgenius status   checkout commit, image, container state and /ping
-#   lrgenius update   move the worktree (plugin) to origin/main and pull its image
+#   lrgenius update   fast-forward the checkout (plugin) to origin/main and pull its image
 #   lrgenius token    print the access token (Plug-in Manager > Backend Server)
 #   lrgenius logs     follow the backend log
 #   lrgenius backup   stop the backend and copy the index volume to LRGENIUS_BACKUPS (keeps 5)
 #
 # Machine settings: ~/.config/lrgenius/env (zsh syntax, quoted values):
-#   LRGENIUS_CHECKOUT    the worktree of main; Lightroom loads its plugin folder
+#   LRGENIUS_CHECKOUT    the checkout, kept on main; Lightroom loads its plugin folder
 #   LRGENIUS_INDEX_DIR   the plugin's custom DB location (an empty folder on the Mac)
 #   LRGENIUS_ORIGINALS   folder holding the originals, mounted read-only
 #   LRGENIUS_MODELS      model files (plain files, any filesystem)
@@ -34,7 +34,7 @@ lrgenius() {
   source "$envfile" || return 1
   local pinned=$LRGENIUS_IMAGE   # set in the env file: `update` must not replace or delete it
   local checkout=$LRGENIUS_CHECKOUT
-  [[ -d $checkout/fork ]] || { print -u2 "lrgenius: no worktree of main at $checkout; see fork/README.md"; return 1; }
+  [[ -d $checkout/fork ]] || { print -u2 "lrgenius: no fork checkout at $checkout (or it is on a branch without fork/); see fork/README.md"; return 1; }
   local compose=$checkout/fork/compose.yml
   local url="http://127.0.0.1:19819"
   local app="Adobe Lightroom Classic"
@@ -101,6 +101,13 @@ lrgenius() {
     if pgrep -xq "$app"; then
       print -u2 "lrgenius: quit Lightroom Classic first (its plugin folder is about to change)"; return 1
     fi
+    local branch; branch=$(git -C "$checkout" symbolic-ref --short -q HEAD)
+    if [[ $branch != main ]]; then
+      print -u2 "lrgenius: $checkout is on ${branch:-a detached HEAD}, not main; git switch main first"; return 1
+    fi
+    if [[ -n $(git -C "$checkout" status --porcelain -- plugin fork) ]]; then
+      print -u2 "lrgenius: $checkout has local changes in plugin/ or fork/; commit or stash them first"; return 1
+    fi
     git -C "$checkout" fetch -q origin main || return 1
     local target; target=$(git -C "$checkout" rev-parse FETCH_HEAD)
     local current; current=$(git -C "$checkout" rev-parse HEAD)
@@ -113,7 +120,8 @@ lrgenius() {
     if [[ $target == "$current" ]]; then
       print "lrgenius: already at ${target[1,7]}"
     else
-      git -C "$checkout" checkout -q --detach "$target" || return 1
+      git -C "$checkout" merge -q --ff-only "$target" || {
+        print -u2 "lrgenius: local main has commits origin/main doesn't; push or drop them first"; return 1; }
       print "lrgenius: main ${current[1,7]} -> ${target[1,7]}"
       git -C "$checkout" log --oneline --first-parent "$current..$target" | sed 's/^/  /'
     fi
@@ -154,7 +162,9 @@ lrgenius() {
     update) _lrgenius_update ;;
     backup) _lrgenius_backup ;;
     status)
-      print "main:   $(git -C "$checkout" log -1 --format='%h %s (%cr)')"
+      local branch; branch=$(git -C "$checkout" symbolic-ref --short -q HEAD)
+      print "${branch:-HEAD}: $(git -C "$checkout" log -1 --format='%h %s (%cr)')"
+      [[ $branch == main ]] || print "        not main: the plugin Lightroom loads is this branch's"
       local running; running=$(docker inspect -f '{{.Config.Image}}' geniusai-server 2>/dev/null)
       print "image:  $LRGENIUS_IMAGE${running:+ (container: $running)}"
       git -C "$checkout" fetch -q origin main 2>/dev/null &&
