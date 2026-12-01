@@ -72,10 +72,12 @@ finished, nothing changes. Watch the build with
 1. The checkout Lightroom runs from is `~/Code/ZookAnalytics/LrGeniusAI`,
    kept on `main`. Development happens elsewhere (isolated agent
    environments, which push branches and open PRs), so this checkout only
-   follows `main`. `update` refuses to run on another branch or with local
-   changes in `plugin/` or `fork/`. Checking out another branch here changes
-   the plugin Lightroom loads, and a branch without `fork/` takes the helper
-   away.
+   follows `main`. `lrgenius`, `up` and `update` refuse to run on another
+   branch (only `main`'s commits get an image), unless `LRGENIUS_IMAGE` is
+   pinned; `update` also refuses with uncommitted changes or with local
+   commits that aren't on `origin/main`. Checking out another branch here
+   changes the plugin Lightroom loads, and a branch without `fork/` takes the
+   helper away.
 
 2. `~/.config/lrgenius/env`, plain `NAME="value"` lines (no `export`):
 

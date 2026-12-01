@@ -66,7 +66,20 @@ lrgenius() {
     print -u2 "lrgenius: $LRGENIUS_REQUIRE is not there (drive not mounted?)"; return 1
   }
 
+  # The image is derived from the checked-out commit, and only main's commits
+  # get one; elsewhere the plugin and the backend would not match.
+  _lrgenius_on_main() {
+    git -C "$checkout" rev-parse -q --git-dir >/dev/null 2>&1 ||
+      { print -u2 "lrgenius: $checkout is not a git checkout"; return 1; }
+    local branch; branch=$(git -C "$checkout" symbolic-ref --short -q HEAD)
+    [[ $branch == main ]] && return 0
+    print -u2 "lrgenius: $checkout is on ${branch:-a detached HEAD}, not main; git switch main first"
+    print -u2 "          (or pin LRGENIUS_IMAGE in $envfile to run this branch's plugin on purpose)"
+    return 1
+  }
+
   _lrgenius_up() {
+    [[ -n $pinned ]] || _lrgenius_on_main || return 1
     _lrgenius_mounted || return 1
     mkdir -p "$LRGENIUS_MODELS" || return 1
     "${dc[@]}" up -d || return 1
@@ -95,22 +108,26 @@ lrgenius() {
     print "lrgenius: index backed up to $LRGENIUS_BACKUPS/$file"
   }
 
-  # Pull the image first, so a build that isn't published yet leaves the
+  # Everything that can refuse runs first, then the image is pulled, and only
+  # then does the checkout move: a build that isn't published yet leaves the
   # checkout (plugin) and the running image as they were.
   _lrgenius_update() {
     if pgrep -xq "$app"; then
       print -u2 "lrgenius: quit Lightroom Classic first (its plugin folder is about to change)"; return 1
     fi
-    local branch; branch=$(git -C "$checkout" symbolic-ref --short -q HEAD)
-    if [[ $branch != main ]]; then
-      print -u2 "lrgenius: $checkout is on ${branch:-a detached HEAD}, not main; git switch main first"; return 1
-    fi
-    if [[ -n $(git -C "$checkout" status --porcelain -- plugin fork) ]]; then
-      print -u2 "lrgenius: $checkout has local changes in plugin/ or fork/; commit or stash them first"; return 1
+    _lrgenius_on_main || return 1
+    if [[ -n $(git -C "$checkout" status --porcelain --untracked-files=no) ]]; then
+      print -u2 "lrgenius: $checkout has uncommitted changes; commit or stash them first"; return 1
     fi
     git -C "$checkout" fetch -q origin main || return 1
     local target; target=$(git -C "$checkout" rev-parse FETCH_HEAD)
     local current; current=$(git -C "$checkout" rev-parse HEAD)
+    # Local main ahead of (or beside) origin/main: the plugin would be code no
+    # image was built from.
+    git -C "$checkout" merge-base --is-ancestor "$current" "$target" || {
+      print -u2 "lrgenius: local main has commits origin/main doesn't; push them (by PR) or drop them first"
+      return 1
+    }
     local image; image=$(_lrgenius_image_for "$target") || return 1
     # A pinned image is used whatever the commit, so its absence only warns.
     docker pull -q "$image" >/dev/null || {
@@ -120,8 +137,8 @@ lrgenius() {
     if [[ $target == "$current" ]]; then
       print "lrgenius: already at ${target[1,7]}"
     else
-      git -C "$checkout" merge -q --ff-only "$target" || {
-        print -u2 "lrgenius: local main has commits origin/main doesn't; push or drop them first"; return 1; }
+      # Only an untracked file in the way can stop it now; git names it.
+      git -C "$checkout" merge -q --ff-only "$target" || return 1
       print "lrgenius: main ${current[1,7]} -> ${target[1,7]}"
       git -C "$checkout" log --oneline --first-parent "$current..$target" | sed 's/^/  /'
     fi
